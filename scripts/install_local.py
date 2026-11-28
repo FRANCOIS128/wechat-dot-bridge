@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import shlex
 import stat
@@ -95,7 +96,30 @@ def validate_secret_file(path, missing_ok=False):
     return True
 
 
-def prepare(config_dir, state_dir, bin_dir, unit_dir, source_dir, tunnel_bin, tunnel_id, key_file, proxy=None):
+LAUNCHD_LABEL = "org.wechat-dot-bridge.tunnel"
+
+
+def launch_agent(tunnel_bin, tunnel_config, source_dir):
+    # Tunnel owns and supervises the MCP child. launchd manages only Tunnel.
+    return plistlib.dumps({
+        "Label": LAUNCHD_LABEL,
+        "ProgramArguments": [str(tunnel_bin), "run", "--profile-file", str(tunnel_config)],
+        "WorkingDirectory": str(source_dir),
+        "EnvironmentVariables": {"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"},
+        "RunAtLoad": True,
+        "KeepAlive": {"SuccessfulExit": False},
+        "ThrottleInterval": 10,
+        "ExitTimeOut": 45,
+        "Umask": 0o077,
+        "StandardOutPath": "/dev/null",
+        "StandardErrorPath": "/dev/null",
+    }).decode("utf-8")
+
+
+def prepare(config_dir, state_dir, bin_dir, unit_dir, source_dir, tunnel_bin, tunnel_id, key_file,
+            proxy=None, service_manager="systemd"):
+    if service_manager not in {"launchd", "systemd"}:
+        raise ValueError("unsupported_service_manager")
     if not re.fullmatch(r"tunnel_[0-9a-f]{32}", tunnel_id):
         raise ValueError("invalid_tunnel_id")
     paths = [Path(p).absolute() for p in (config_dir, state_dir, bin_dir, unit_dir, source_dir, tunnel_bin, key_file)]
@@ -103,7 +127,7 @@ def prepare(config_dir, state_dir, bin_dir, unit_dir, source_dir, tunnel_bin, tu
     if any(".." in p.parts or any(c in str(p) for c in "\n\r\"%\\") for p in paths):
         raise ValueError("unsupported_path")
     wrapper = bin_dir / "wechat-dot-bridge"
-    unit = unit_dir / "wechat-dot-bridge.service"
+    unit = unit_dir / (f"{LAUNCHD_LABEL}.plist" if service_manager == "launchd" else "wechat-dot-bridge.service")
     bridge_config = config_dir / "bridge.json"
     tunnel_config = config_dir / "tunnel.yaml"
     targets = (wrapper, bridge_config, tunnel_config, unit)
@@ -142,6 +166,8 @@ def prepare(config_dir, state_dir, bin_dir, unit_dir, source_dir, tunnel_bin, tu
                "WorkingDirectory=" + str(source_dir) + "\nUMask=0077\nRestart=on-failure\nRestartSec=10\n"
                "KillMode=control-group\nTimeoutStopSec=45\nNoNewPrivileges=true\nPrivateTmp=true\n"
                "StandardOutput=null\nStandardError=null\n\n[Install]\nWantedBy=default.target\n")
+    if service_manager == "launchd":
+        service = launch_agent(tunnel_bin, tunnel_config, source_dir)
     created_directories = []
     created_files = []
     try:
@@ -165,13 +191,17 @@ def main():
     parser.add_argument("--config-dir", required=True)
     parser.add_argument("--state-dir", required=True)
     parser.add_argument("--bin-dir", default=str(Path.home() / ".local/bin"))
-    parser.add_argument("--unit-dir", default=str(Path.home() / ".config/systemd/user"))
+    parser.add_argument("--service-manager", choices=("launchd", "systemd"),
+                        default="launchd" if sys.platform == "darwin" else "systemd")
+    parser.add_argument("--unit-dir", help="Defaults to the private config directory for launchd or the systemd user unit directory")
     parser.add_argument("--source-dir", default=str(Path(__file__).absolute().parent.parent))
     parser.add_argument("--tunnel-bin", required=True)
     parser.add_argument("--tunnel-id", required=True)
     parser.add_argument("--key-file", required=True)
     parser.add_argument("--proxy")
     args = parser.parse_args()
+    if args.unit_dir is None:
+        args.unit_dir = args.config_dir if args.service_manager == "launchd" else Path.home() / ".config/systemd/user"
     os.umask(0o077)
     try:
         print(json.dumps(prepare(**vars(args))))

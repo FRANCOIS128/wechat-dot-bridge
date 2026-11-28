@@ -68,14 +68,14 @@ class EventTests(unittest.TestCase):
         return self.events.unsubscribe(params)
 
     def test_media_event_waits_for_download_but_failed_media_is_not_lost(self):
-        self.events.subscribe(self.params)
+        self.events.subscribe({**self.params, "arguments": {"inline_text": True}})
         self.store.ingest("fixture-account", [{"source_id": "media-fixture", "peer": "fixture-owner", "text": "[微信附件]", "created_at": self.clock(), "context_token": "fixture-context", "attachments": [{"kind": "file", "name": "fixture.txt", "url": "fixture"}]}], "media-cursor")
         self.assertFalse(self.events.deliver_once())
         mid = self.store.list_pending()[0]["message_id"]
         aid = self.store.read_message(mid)["attachments"][0]["attachment_id"]
         self.store.fail_attachment(aid, "media_decryption_failed")
         self.assertTrue(self.events.deliver_once())
-        self.assertEqual(json.loads(self.callback.calls[-1][1])["data"]["message_id"], mid)
+        self.assertEqual(json.loads(self.callback.calls[-1][1])["data"], {"message_id": mid})
 
     def test_first_attempts_preserve_ingest_order_for_equal_timestamps(self):
         self.events.subscribe(self.params)
@@ -161,6 +161,29 @@ class EventTests(unittest.TestCase):
         self.assertNotIn("private-route", json.dumps(status))
         self.assertNotIn(self.secret, json.dumps(status))
         self.assertFalse(self.callback.calls)
+
+    def test_inline_fallback_for_quotes_and_oversize_encoded_body(self):
+        self.events.subscribe({**self.params, "arguments": {"inline_text": True}})
+        self.store.ingest("fixture-account", [
+            {"source_id": "ref", "peer": "fixture-owner", "text": "turn",
+             "created_at": self.clock(), "quotes": [{"source_id": "prior"}]},
+            {"source_id": "large", "peer": "fixture-owner", "text": "\x01" * 65000,
+             "created_at": self.clock()},
+        ], "next")
+        for _ in range(2):
+            self.assertTrue(self.events.deliver_once())
+            data = json.loads(self.callback.calls[-1][1])["data"]
+            self.assertEqual(set(data), {"message_id"})
+            self.assertTrue(self.store.read_message(data["message_id"])["text"])
+
+    def test_inline_requires_boolean_opt_in_and_retains_old_subscription_identity(self):
+        legacy = self.events.subscribe(self.params)
+        self.assertEqual(self.events.subscribe({**self.params, "arguments": {"inline_text": False}}), legacy)
+        for args in ({"inline_text": 1}, {"inline_text": "false"}, {"text": True}, []):
+            with self.subTest(args=args), self.assertRaisesRegex(BridgeError, "invalid_params"):
+                self.events.subscribe({**self.params, "arguments": args})
+        with self.assertRaisesRegex(BridgeError, "subscription_conflict"):
+            self.events.subscribe({**self.params, "arguments": {"inline_text": True}})
 
     def test_message_id_only_payload_and_no_reply_committed_replay(self):
         self.events.subscribe(self.params)
@@ -281,16 +304,19 @@ class EventTests(unittest.TestCase):
         self.unsubscribe()
         self.assertIsNotNone(self.events.subscribe(self.params)["refreshBefore"])
 
-    def test_local_owner_policy_pins_lifetime_across_finite_refresh(self):
+    def test_local_owner_policy_yields_to_explicit_finite_refresh(self):
         self.events.subscribe(self.params)
         self.events.set_current_subscription_nonexpiring()
-        self.params["ttlMs"] = 60000
+        self.assertIsNone(self.events.subscribe({**self.params, "ttlMs": None})["refreshBefore"])
         self.assertIsNone(self.events.subscribe(self.params)["refreshBefore"])
+
+        finite = self.events.subscribe({**self.params, "ttlMs": 60000})
+        self.assertIsNotNone(finite["refreshBefore"])
         self.clock.now += 61
-        self.assertEqual(self.events.status()["active_subscriptions"], 1)
-        self.assertIsNone(self.events.subscribe(self.params)["refreshBefore"])
-        self.unsubscribe()
+        self.assertEqual(self.events.status()["active_subscriptions"], 0)
         self.assertIsNotNone(self.events.subscribe(self.params)["refreshBefore"])
+        self.clock.now += 3601
+        self.assertEqual(self.events.status()["active_subscriptions"], 0)
 
     def test_omitted_ttl_keeps_finite_default(self):
         result = self.events.subscribe(self.params)

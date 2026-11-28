@@ -1,7 +1,8 @@
 """Owner-scoped MCP Events with durable, bounded webhook delivery.
 
 Protocol reference: https://developers.openai.com/plugins/build/mcp-events
-No user text or Weixin routing credential is placed in event payloads.
+Owner-authorized subscriptions can include plain text in the signed event.
+Weixin routing credentials stay on the bridge.
 """
 
 import base64
@@ -17,6 +18,7 @@ from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
 from .errors import BridgeError
+from .warm_followup import WarmFollowups
 from .net_transport import DNS_SLOTS, MAX_DNS_RESPONSE, NetworkFailure, proxy_port, request, resolve_addresses
 from .webhook_signing import signed_headers
 
@@ -142,7 +144,7 @@ def secure_post(url, body, headers, allowed_hosts, proxy=None, dns="system"):
     return _https_request(host, addresses, "POST", target, body, headers, proxy)
 
 
-class Events:
+class Events(WarmFollowups):
     def __init__(self, store, allowed_hosts=(), post=None, clock=time.time, proxy=None, dns="system", recover_inflight=True):
         self.store, self.clock = store, clock
         self.allowed_hosts = frozenset(str(host).lower() for host in allowed_hosts)
@@ -183,15 +185,31 @@ class Events:
         self.store.db.execute("INSERT INTO event_metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
 
     def event_definition(self):
-        return {"name": EVENT_NAME, "description": "A new message from the bound owner: text, image, file, video or voice. Read the message by its ID and process its attachment metadata; follow the owner request to reply or return attachments.",
-                "delivery": ["webhook"], "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
-                "payloadSchema": {"type": "object", "properties": {"message_id": {"type": "string"}},
-                                  "required": ["message_id"], "additionalProperties": False}}
+        return {
+            "name": EVENT_NAME,
+            "description": "A private message from the bound owner. If data.text is present, it contains the complete user-authored text. Otherwise read the message by ID for its text, references and attachments.",
+            "delivery": ["webhook"],
+            "inputSchema": {
+                "type": "object",
+                "properties": {"inline_text": {
+                    "type": "boolean", "default": False,
+                    "description": "Include eligible plain text in events delivered to this private callback.",
+                }},
+                "additionalProperties": False,
+            },
+            "payloadSchema": {
+                "type": "object",
+                "properties": {"message_id": {"type": "string"}, "text": {"type": "string"}},
+                "required": ["message_id"], "additionalProperties": False,
+            },
+        }
 
     def _identity(self, params, with_secret):
         if not isinstance(params, dict) or set(params) - {"name", "arguments", "delivery", "cursor", "ttlMs", "_meta"}:
             raise BridgeError("invalid_params")
-        if params.get("name") != EVENT_NAME or params.get("arguments", {}) != {}:
+        arguments = params.get("arguments", {})
+        if (params.get("name") != EVENT_NAME or not isinstance(arguments, dict)
+                or set(arguments) - {"inline_text"} or type(arguments.get("inline_text", False)) is not bool):
             raise BridgeError("invalid_params")
         if params.get("cursor") is not None:
             raise BridgeError("replay_not_supported")
@@ -214,7 +232,8 @@ class Events:
         if not binding:
             raise BridgeError("binding_required")
         principal = _json_bytes([binding["id"], binding["owner"]]).decode("utf-8")
-        identity = {"principal": principal, "url": url, "name": EVENT_NAME, "arguments": {}}
+        identity = {"principal": principal, "url": url, "name": EVENT_NAME,
+                    "arguments": arguments if arguments.get("inline_text") else {}}
         subscription_id = "sub_" + hashlib.sha256(_json_bytes(identity)).hexdigest()
         if with_secret:
             _signing_key(delivery.get("secret"))
@@ -250,15 +269,10 @@ class Events:
 
     def subscribe(self, params):
         subscription_id, principal, url, secret = self._identity(params, True)
-        with self.store.lock:
-            local_policy = self.store.db.execute(
-                "SELECT value FROM event_metadata WHERE key=?", ("nonexpiring_default:" + subscription_id,)).fetchone()
-        default_ttl = None if local_policy and local_policy[0] == "1" else DEFAULT_TTL_SECONDS * 1000
-        requested = params.get("ttlMs", default_ttl)
+        requested = params.get("ttlMs")
         if requested is not None and (type(requested) is not int or requested <= 0):
             raise BridgeError("invalid_params")
-        owner_forever = bool(local_policy and local_policy[0] == "1")
-        ttl = None if requested is None or owner_forever else min(MAX_TTL_SECONDS, max(60, requested / 1000))
+        policy_key = "nonexpiring_default:" + subscription_id
         with self._network_lock:
             now = self.clock()
             with self.store.lock:
@@ -291,10 +305,17 @@ class Events:
                     with self.store.lock:
                         self._metadata("last_error", "challenge_failed")
                     raise BridgeError("challenge_failed")
-            expires = NO_EXPIRATION if ttl is None else self.clock() + ttl
             with self.store.lock:
                 self._begin()
                 try:
+                    lifetime_ms = requested
+                    if "ttlMs" not in params:
+                        pinned = self.store.db.execute(
+                            "SELECT 1 FROM event_metadata WHERE key=? AND value='1'", (policy_key,)).fetchone()
+                        lifetime_ms = None if pinned else DEFAULT_TTL_SECONDS * 1000
+                    expires = NO_EXPIRATION
+                    if lifetime_ms is not None:
+                        expires = self.clock() + max(60000, min(MAX_TTL_SECONDS * 1000, lifetime_ms)) / 1000
                     current = self.store.db.execute("SELECT secret,old_secret,rotate_until,status,start_rowid FROM subscriptions WHERE id=?", (subscription_id,)).fetchone()
                     continuous = bool(current and current[3] == "active")
                     # An explicit refresh resumes the same application's outstanding
@@ -313,10 +334,10 @@ class Events:
                         ON CONFLICT(id) DO UPDATE SET secret=excluded.secret,old_secret=excluded.old_secret,
                         rotate_until=excluded.rotate_until,expires_at=excluded.expires_at,verified_until=excluded.verified_until,
                         status='active',start_rowid=excluded.start_rowid""",
-                        (subscription_id, principal, EVENT_NAME, "{}", url, secret, old_secret, rotation,
+                        (subscription_id, principal, EVENT_NAME, _json_bytes(params.get("arguments", {})).decode(), url, secret, old_secret, rotation,
                          expires, self.clock() + VERIFICATION_SECONDS, "active", boundary))
-                    if requested is not None and not owner_forever:
-                        self.store.db.execute("DELETE FROM event_metadata WHERE key=?", ("nonexpiring_default:" + subscription_id,))
+                    if requested is not None:
+                        self.store.db.execute("DELETE FROM event_metadata WHERE key=?", (policy_key,))
                     self._metadata("last_error", "")
                     self._end()
                 except Exception:
@@ -326,10 +347,11 @@ class Events:
 
     def cancel_by_id(self, subscription_id):
         with self._network_lock, self.store.lock:
-            row = self.store.db.execute("SELECT url FROM subscriptions WHERE id=?", (subscription_id,)).fetchone()
+            row = self.store.db.execute("SELECT url,arguments FROM subscriptions WHERE id=?", (subscription_id,)).fetchone()
             if not row:
                 raise BridgeError("unknown_subscription")
-            params = {"name":EVENT_NAME,"arguments":{},"delivery":{"mode":"webhook","url":row[0]}}
+            params = {"name": EVENT_NAME, "arguments": json.loads(row[1]),
+                      "delivery": {"mode": "webhook", "url": row[0]}}
             if self._identity(params,False)[0] != subscription_id:
                 raise BridgeError("subscription_identity_mismatch")
             self.unsubscribe(params)
@@ -349,6 +371,23 @@ class Events:
                 raise
         return {}
 
+    def _enqueue_event(self, subscription_id, message_id, created_at, text, now):
+        event_id = "evt_" + hashlib.sha256((subscription_id + ":" + message_id).encode()).hexdigest()
+        data = {"message_id": message_id}
+        if text is not None:
+            data["text"] = text
+        event = {"eventId": event_id, "name": EVENT_NAME, "timestamp": _iso(created_at),
+                 "data": data, "cursor": None}
+        body = _json_bytes(event)
+        if len(body) > MAX_BODY:
+            # Preserve the full message via the read tool, never a truncated inline copy.
+            del data["text"]
+            body = _json_bytes(event)
+        self.store.db.execute("INSERT OR IGNORE INTO deliveries(event_id,subscription_id,message_id,body,status,next_attempt) VALUES(?,?,?,?,'pending',?)", (event_id, subscription_id, message_id, body, now))
+        from .timing import record as trace
+        trace(self.store,message_id,"event_enqueued")
+        return body
+
     def deliver_once(self):
         binding = self.store.get_binding()
         if not binding or not binding["enabled"]:
@@ -359,26 +398,26 @@ class Events:
                 self._begin()
                 try:
                     self._expire(now)
-                    subscription = self.store.db.execute("SELECT id,url,secret,old_secret,rotate_until,start_rowid,principal FROM subscriptions WHERE status='active'").fetchone()
+                    subscription = self.store.db.execute("SELECT id,url,secret,old_secret,rotate_until,start_rowid,principal,arguments FROM subscriptions WHERE status='active'").fetchone()
                     principal = _json_bytes([binding["id"], binding["owner"]]).decode("utf-8")
                     if not subscription or subscription[6] != principal:
                         self._end()
                         return False
                     self.store.db.execute("""UPDATE deliveries SET status='cancelled',error='reply_committed'
                         WHERE status IN ('pending','retry') AND message_id IN
-                        (SELECT message_id FROM message_work WHERE state='completed')""")
-                    rows = self.store.db.execute("""SELECT id,created_at FROM messages m WHERE rowid>? AND account=? AND peer=?
+                        (SELECT message_id FROM message_work WHERE state='completed')
+                        AND NOT EXISTS (SELECT 1 FROM message_timeline t
+                            WHERE t.message_id=deliveries.message_id AND t.stage='warm_claim')""")
+                    inline_text = json.loads(subscription["arguments"]).get("inline_text", False)
+                    rows = self.store.db.execute("""SELECT m.id, m.created_at,
+                        CASE WHEN ? AND m.is_plain_text THEN m.text END AS inline_text
+                        FROM messages m WHERE rowid>? AND account=? AND peer=?
                         AND NOT EXISTS (SELECT 1 FROM message_work w WHERE w.message_id=m.id AND w.state='completed')
                         AND NOT EXISTS (SELECT 1 FROM attachments a WHERE (a.message_id=m.id OR EXISTS(SELECT 1 FROM attachment_links l WHERE l.message_id=m.id AND l.attachment_id=a.id)) AND a.status IN ('pending','downloading'))
                         AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.subscription_id=? AND d.message_id=m.id)
-                        ORDER BY rowid LIMIT 100""", (subscription[5], binding["id"], binding["owner"], subscription[0])).fetchall()
-                    for message_id, created_at in rows:
-                        event_id = "evt_" + hashlib.sha256((subscription[0] + ":" + message_id).encode()).hexdigest()
-                        body = _json_bytes({"eventId": event_id, "name": EVENT_NAME, "timestamp": _iso(created_at),
-                                            "data": {"message_id": message_id}, "cursor": None})
-                        self.store.db.execute("INSERT OR IGNORE INTO deliveries(event_id,subscription_id,message_id,body,status,next_attempt) VALUES(?,?,?,?,'pending',?)", (event_id, subscription[0], message_id, body, now))
-                        from .timing import record as trace
-                        trace(self.store,message_id,"event_enqueued")
+                        ORDER BY rowid LIMIT 100""", (inline_text, subscription[5], binding["id"], binding["owner"], subscription[0])).fetchall()
+                    for message_id, created_at, text in rows:
+                        self._enqueue_event(subscription[0], message_id, created_at, text, now)
                     # First attempts retain durable inbound order, even if an
                     # earlier attachment only just became ready. An unready
                     # attachment or a retry in backoff never blocks later ready
@@ -386,12 +425,31 @@ class Events:
                     # so continuous new arrivals cannot starve recovery. ACK
                     # remains notification receipt,
                     # not a promise about the platform's execution order.
-                    delivery = self.store.db.execute("""SELECT d.event_id,d.body,d.attempts FROM deliveries d
+                    # A live tool waiter has first claim only on its immediate next plain-text turn.
+                    held = self._warm_candidate((subscription[0], binding["id"], binding["owner"]))
+                    # A final submission can still fail after a queue commit. Keep its
+                    # fallback pending while sending. Only accepted/uncertain finals
+                    # or an explicit completion without a final permanently consume it.
+                    self.store.db.execute("""UPDATE deliveries SET status='warm_completed', error=NULL
+                        WHERE subscription_id=? AND status IN ('pending','retry')
+                        AND EXISTS (SELECT 1 FROM message_timeline t
+                                    WHERE t.message_id=deliveries.message_id AND t.stage='warm_claim')
+                        AND (EXISTS (SELECT 1 FROM replies r WHERE r.message_id=deliveries.message_id
+                                     AND r.is_notice=0 AND r.final=1 AND r.status IN ('accepted','uncertain'))
+                             OR (EXISTS (SELECT 1 FROM message_work w WHERE w.message_id=deliveries.message_id
+                                        AND w.state='completed')
+                                 AND NOT EXISTS (SELECT 1 FROM replies r WHERE r.message_id=deliveries.message_id
+                                                 AND r.is_notice=0 AND r.final=1)))""", (subscription[0],))
+                    delivery = self.store.db.execute("""SELECT d.event_id,d.body,d.attempts,d.error FROM deliveries d
                         JOIN messages m ON m.id=d.message_id
-                        WHERE d.subscription_id=? AND d.status IN ('pending','retry') AND d.next_attempt<=?
+                        WHERE d.subscription_id=? AND d.status IN ('pending','retry') AND d.next_attempt<=? AND d.message_id IS NOT ?
+                        AND NOT (EXISTS (SELECT 1 FROM message_timeline t
+                                         WHERE t.message_id=d.message_id AND t.stage='warm_claim')
+                            AND EXISTS (SELECT 1 FROM replies r WHERE r.message_id=d.message_id AND r.final=1
+                                        AND r.is_notice=0 AND r.status IN ('queued','sending')))
                         ORDER BY CASE WHEN d.attempts>0 THEN 0 ELSE 1 END,
                             CASE WHEN d.attempts>0 THEN d.next_attempt ELSE 0 END,
-                            m.rowid,d.rowid LIMIT 1""", (subscription[0], now)).fetchone()
+                            m.rowid,d.rowid LIMIT 1""", (subscription[0], now, held["id"] if held else None)).fetchone()
                     if not delivery:
                         self._end()
                         return False
@@ -410,6 +468,8 @@ class Events:
             headers = signed_headers(delivery[0], delivery[1], subscription[2], self.clock(), subscription[0], old)
             from .timing import record as trace
             mid=json.loads(delivery[1])["data"]["message_id"]
+            if delivery["error"] == "warm_claimed":
+                trace(self.store, mid, "warm_fallback")
             trace(self.store,mid,"event_start")
             callback_start=time.perf_counter()
             interrupted = False
@@ -453,11 +513,14 @@ class Events:
     def status(self):
         with self.store.lock:
             self._expire(self.clock())
-            subscriptions = self.store.db.execute("SELECT id,status,expires_at FROM subscriptions ORDER BY id").fetchall()
+            subscriptions = self.store.db.execute("SELECT id,status,expires_at,arguments FROM subscriptions ORDER BY id").fetchall()
             counts = dict(self.store.db.execute("SELECT status,COUNT(*) FROM deliveries GROUP BY status").fetchall())
             metadata = dict(self.store.db.execute("SELECT key,value FROM event_metadata").fetchall())
         return {"active_subscriptions": sum(row[1] == "active" for row in subscriptions),
-                "subscriptions": [{"id": row[0], "status": row[1], "refreshBefore": None if row[2] == NO_EXPIRATION else _iso(row[2])} for row in subscriptions],
+                "subscriptions": [{"id": row["id"], "status": row["status"],
+                                   "inline_text": json.loads(row["arguments"]).get("inline_text", False),
+                                   "refreshBefore": None if row["expires_at"] == NO_EXPIRATION else _iso(row["expires_at"])}
+                                  for row in subscriptions],
                 "deliveries": counts, "last_error": metadata.get("last_error") or None,
                 "observed_callback_host": metadata.get("observed_host"),
                 "callback_hosts_configured": bool(self.allowed_hosts), "replay_supported": False,

@@ -1,6 +1,6 @@
 # 当前部署验收清单（0.1.0 / Early Access）
 
-本清单用于自己的 Linux / systemd、本人单账号私聊部署。复用时每项从待验证开始，填写版本、日期、布尔结果、计数和固定错误类别。[历史真人记录](history/REAL_VALIDATION.md)提供已有证据；下面的历史证据栏不能代替本次部署验收。本地测试、callback `2xx` 与 API `accepted` 也不能代替手机端确认。
+本清单用于本人在 Linux / systemd 或 macOS / launchd 上的单账号私聊部署。复用时每项从待验证开始，填写版本、日期、布尔结果、计数和固定错误类别。[历史真人记录](history/REAL_VALIDATION.md)提供已有证据；下面的历史证据栏不能代替本次部署验收。本地测试、callback `2xx` 与 API `accepted` 也不能代替手机端确认。
 
 不要记录真实 Tunnel identity、个人路径、微信 owner、token、callback URL / secret、二维码、手机号、消息正文、文件名或附件内容。消息 ID 可用本地测试编号代替。
 
@@ -29,7 +29,7 @@
 ## 产品侧 discovery
 
 - [ ] 私人插件选择 Connection **Tunnel**，Tunnel / 插件实际仅本人可访问。
-- [ ] 产品工具扫描成功，实际发现 [工具清单中的全部 11 个工具](DOT_SETUP.md#工具清单)，没有多余工具。
+- [ ] 产品工具扫描成功，实际发现 [工具清单中的全部 12 个工具](DOT_SETUP.md#工具清单)，没有多余工具。
 - [ ] 事件扫描实际发现 `weixin.message`，delivery 为 webhook。
 - [ ] 插件加入原有 dot，并成功调用状态工具；首次部署仍为 paused。
 
@@ -37,21 +37,21 @@ MCP Events 使用 `2026-07-28` discovery。使用旧版 `initialize` 时核对�
 
 ## 订阅与 callback
 
-- [ ] 空 callback allowlist 拒绝未经批准的目的地，Events 不含微信正文。
+- [ ] 空 callback allowlist 拒绝未经批准的目的地，已批准回调仅在订阅启用 `inline_text` 后接收纯文字正文。
 - [ ] 从安全状态观察 hostname，再从本人可信产品界面独立确认精确主机，未自动批准任意请求域名。
 - [ ] 私人配置使用准确小写 hostname，没有 URL、IP、通配符或路径。
 - [ ] 首次配置变更在停服后进行，重启后在原 dot 订阅。
 - [ ] 签名 challenge 验证通过，状态显示一个有效订阅，没有第二个聊天 / callback。
 - [ ] 有限订阅返回到期时间；明确 `ttlMs: null` 时 `refreshBefore: null`；返回 `cursor: null` 与 `truncated: false`。
 
-challenge 使用 `{type: verification, challenge: ...}`，应成功回显；事件 `data` 只有消息 ID。记录中不要放 challenge、完整请求或签名 header。
+challenge 使用 `{type: verification, challenge: ...}`，应成功回显。正文模式的纯文字事件还含 `data.text`。记录中不要放 challenge、完整请求或签名 header。
 
 ## 开启与最小文字闭环
 
 - [ ] 再次确认单接收者，停服务后执行 `resume --confirm-single-consumer`，再启动原服务。
 - [ ] 状态显示 enabled、Tunnel ready、一个有效订阅；没有尚未核对的发送中 / `uncertain` 回复。
 - [ ] 微信发送一条有唯一测试标记的短文字，持久队列新增一条来信。
-- [ ] 原 dot 收到一个消息 ID 事件并读取同一来信，提交一条回复。
+- [ ] 原 dot 从事件直接读到文字，按相同 ID 回复一次。仅传 ID 时通过读取工具取得正文。
 - [ ] 发送状态为 `accepted`，本人在同一微信对话确认仅收到一次预期回复。
 - [ ] 没有第二个微信接收者或额外模型进程。
 
@@ -59,7 +59,7 @@ challenge 使用 `{type: verification, challenge: ...}`，应成功回显；事�
 
 ## 媒体、引用与多次回复
 
-使用同一插件的 11 个工具，保留唯一订阅。下面列出的历史结果来自原部署，自己的结果另行记录。
+使用同一插件的 12 个工具，保留唯一订阅。下面列出的历史结果来自原部署，自己的结果另行记录。
 
 建议把以下指令一次发给原 dot，随后仅在微信发送测试材料：
 

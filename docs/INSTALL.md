@@ -1,5 +1,7 @@
 # 安装（Linux / systemd 用户服务）
 
+macOS 用户请使用 [Mac 原生安装与 iPhone 微信绑定](MACOS.md)。
+
 当前版本面向本人单账号私聊，仍处于实验阶段。先确认已有 dot、私人插件和 Tunnel 权限，具体要求见 [官方 Tunnel 指南](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)。Tunnel 使用权限与 ChatGPT 开发者插件权限分开；dot / Work 的用量与费用按对应产品规则计算。
 
 ## 1. 准备源码环境
@@ -112,7 +114,7 @@ uv run --locked --all-extras python scripts/check_runtime.py \
 
 预期 `key_ready`、`tunnel_healthy` 和 `tunnel_ready` 为 `true`。启动前完整检查返回非零属正常，届时只用 `--key-only`。包装器不在默认位置时，完整检查加 `--command /your/wrapper/path`。
 
-按 [dot 接入说明](DOT_SETUP.md)创建仅自己使用的插件、核验精确回调主机并订阅 `weixin.message`。原 dot 应发现 11 个工具和一个事件。配置完成、确认没有第二个接收者后，开启接收：
+按 [dot 接入说明](DOT_SETUP.md)创建仅自己使用的插件、核验精确回调主机并订阅 `weixin.message`。原 dot 应发现 12 个工具和一个事件。配置完成、确认没有第二个接收者后，开启接收：
 
 ```bash
 systemctl --user stop wechat-dot-bridge.service

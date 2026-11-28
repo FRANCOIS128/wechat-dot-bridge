@@ -146,7 +146,8 @@ from wechat_dot_bridge.mcp import tool_definitions
 from wechat_dot_bridge.store import Store
 from wechat_dot_bridge.migrations import SCHEMA_VERSION
 assert str(Path(wechat_dot_bridge.__file__).resolve()).startswith(str(Path(__import__('sys').prefix).resolve()))
-assert len(tool_definitions()) == 11
+assert len(tool_definitions()) == 12
+assert any(tool["name"] == "wait_for_weixin_followup" for tool in tool_definitions())
 assert files('wechat_dot_bridge').joinpath('codecs/markdown-filter.ts').is_file()
 with tempfile.TemporaryDirectory() as state:
     store=Store(Path(state)/'state')

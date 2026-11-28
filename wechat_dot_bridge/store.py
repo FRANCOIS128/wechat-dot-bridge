@@ -271,7 +271,8 @@ class Store(AttachmentStore, WorkStore, NotificationStore):
             aliases=[rid for value in aliases if (rid:=reference_id(value))]
             received_at=message.get("received_at",self.clock())
             if not _timestamp(received_at):raise BridgeError("invalid_inbound_message")
-            normalized.append((source, peer, text, float(created_at), context, refs, quotes, aliases,received_at))
+            is_plain_text = message.get("is_plain_text", True) is True and not refs and not quotes
+            normalized.append((source, peer, text, float(created_at), context, refs, quotes, aliases, received_at, is_plain_text))
         new_ids = []
         with self._transaction():
             binding = self._binding()
@@ -284,7 +285,7 @@ class Store(AttachmentStore, WorkStore, NotificationStore):
                 "SELECT count(*) FROM messages m JOIN message_work w ON w.message_id=m.id WHERE account=? AND peer=? AND w.state!='completed'",
                 (binding["id"], binding["owner"])).fetchone()[0]
             added = 0
-            for source, peer, text, created_at, context, refs, quotes, aliases,received_at in normalized:
+            for source, peer, text, created_at, context, refs, quotes, aliases, received_at, is_plain_text in normalized:
                 if peer != binding["owner"]:
                     raise BridgeError("owner_identity_mismatch")
                 identifier = _opaque_id(binding["id"], peer, source)
@@ -329,9 +330,9 @@ class Store(AttachmentStore, WorkStore, NotificationStore):
                     if quoted:
                         text="[引用缓存]\n"+quoted+"\n[/引用缓存]\n"+text
                 self.db.execute(
-                    "INSERT INTO messages(id,account,peer,source_id,text,created_at,context_token) "
-                    "VALUES(?,?,?,?,?,?,?)",
-                    (identifier, binding["id"], peer, source, text, created_at, context))
+                    "INSERT INTO messages(id,account,peer,source_id,text,created_at,context_token,is_plain_text) "
+                    "VALUES(?,?,?,?,?,?,?,?)",
+                    (identifier, binding["id"], peer, source, text, created_at, context, is_plain_text))
                 self._ensure_work(identifier)
                 if source.startswith("message:"):
                     original=source[len("message:item:"):] if source.startswith("message:item:") else source[len("message:"):]

@@ -12,7 +12,7 @@ MCP Events 目前支持 dot，以及符合条件的 Work / Cloud 聊天；它要
 2. 运行安装指南中配置的官方 `tunnel-client` 用户服务。首次接入时保持接收暂停，先完成插件与订阅配置。桥接通过 stdio 接收 MCP，不需要公网入站端口。
 3. 打开 [ChatGPT Plugins](https://chatgpt.com/plugins)，创建开发者插件，在 Connection 中选 **Tunnel**，选择已有 Tunnel 或填入控制台给出的有效 identity。本方案为单人私有 stdio 服务，认证方式选择 **No authentication / 无认证**，依赖仅本人可用的 Tunnel 访问控制；不要选需要独立 OAuth 服务的 OAuth 模式。
 4. 保持插件仅自己可用，不分享给工作区、组织或其他账号。不要发布到公共目录。私人 Tunnel 与公共插件发布是不同部署模式。
-5. 扫描 / 刷新插件工具和事件，确认十一个工具以及 `weixin.message` 出现，然后把插件添加到你原有 dot。
+5. 扫描 / 刷新插件工具和事件，确认十二个工具以及 `weixin.message` 出现，然后把插件添加到你原有 dot。
 
 这些连接方式与访问要求依据 [官方 Secure MCP Tunnel 指南](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)。**不要自行构造 `server_url`、伪造 Tunnel URL 或把本机 stdio 当公共服务地址。** 未出现在插件页面时先核验关联和权限；不要因此开放公网 MCP 端口。
 
@@ -41,21 +41,21 @@ MCP Events 目前支持 dot，以及符合条件的 Work / Cloud 聊天；它要
 
 可在原 dot 中发送以下指令；这是操作者对 dot 的工作要求，不会嵌入事件消息：
 
-> 使用我添加的私人 WeChat Dot Bridge 插件，订阅 `weixin.message`。每次收到事件，先用 `read_weixin_message` 读取该 `message_id`，理解我的文字，再用 `reply_weixin_message` 向同一条来信回复；可以先发进度，随后按需追加分段内容或完成消息。随后用 `get_weixin_send_status` 查询结果。只有 `accepted` 才表示 API 接受；`uncertain` 时不要重试该条回复，但可以提交其他进度或完成回复。不要新建助手，不发送没有原来信的主动消息，不处理群聊。遇到附件，读取 `attachments`；图片预览可直接理解，其他附件用 `read_weixin_attachment` 读取。需要回传原附件时直接用原 `attachment_id` 调用 `reply_weixin_attachment`，不要把文件重新编码。新附件用 `stage_weixin_attachment` 暂存；超过单次 1 MiB 时使用同一个 `upload_id`、字节 `offset` 分块，最后一块 `final:true`。不要对尚未读取成功的附件声称已经理解。
+> 使用我添加的私人 WeChat Dot Bridge 插件，订阅 `weixin.message`，订阅参数用 `{"inline_text":true}`。每次收到事件，若有 `data.text`，把它作为我发来的完整文字，直接用 `reply_weixin_message` 按同一 `data.message_id` 回复。如果只有消息 ID，先用 `read_weixin_message` 读取正文、引用和附件。可以先发进度，随后按需追加分段内容或完成消息。每条来信的最终回复使用固定 `reply_key`（例如 `final`），进度和分段各自使用独立键。随后用 `get_weixin_send_status` 查询结果。只有 `accepted` 才表示 API 接受；`uncertain` 时不要重试该条回复，但可以提交其他进度或完成回复。不要新建助手，不发送没有原来信的主动消息，不处理群聊。遇到附件，读取 `attachments`；图片预览可直接理解，其他附件用 `read_weixin_attachment` 读取。需要回传原附件时直接用原 `attachment_id` 调用 `reply_weixin_attachment`，不要把文件重新编码。新附件用 `stage_weixin_attachment` 暂存；超过单次 1 MiB 时使用同一个 `upload_id`、字节 `offset` 分块，最后一块 `final:true`。不要对尚未读取成功的附件声称已经理解。
 
-如需不过期，在原 dot 中要求刷新同一个订阅，明确传 `ttlMs: null`，并确认返回 `refreshBefore: null`。省略 `ttlMs` 仍使用一小时默认期限；明确请求有限期限时仍尊重该请求（最长一天、最短一分钟）。不过期订阅可取消，回调返回 410 也会停止投递。更新服务器代码不会自动修改已授予的有限订阅，必须由原 dot 刷新，让平台得到新的到期信息。
+正文会随签名事件交付给已验证的私人 callback。省略 `inline_text` 或设为 `false` 时沿用仅传 ID 的模式。已有 ID 模式订阅时，先刷新插件发现信息，暂停接收、处理完待办，在原 dot 取消旧订阅，再以新参数订阅并恢复接收。两种模式的订阅身份不同，新订阅从创建后的来信开始。可在 `get_weixin_status` 的 `events.subscriptions` 中确认有效订阅的 `inline_text` 为 `true`。更早的未处理来信可通过 `list_pending_weixin_messages` 找回。
 
-若 dot 的订阅入口没有暴露 `ttlMs`，本人可先停服务，再执行 `wechat-dot-bridge --config /path/to/bridge.json subscription-forever`，然后启动服务。此命令仅将当前本人有效订阅在桥接侧设为不过期；取消会清除策略，不同 callback 不继承。之后省略期限的刷新沿用该策略，明确请求有限期限则改回有限并清除策略。平台自己的任务期限没有因此得到确认；可在原 dot 调用状态查看 `refreshBefore: null`。
+如需不过期，在原 dot 中要求用相同参数刷新同一个订阅，明确传 `ttlMs: null`，并确认返回 `refreshBefore: null`。未设置本机不过期策略时，省略 `ttlMs` 使用一小时默认期限；明确请求有限期限时仍尊重该请求（最长一天、最短一分钟）。不过期订阅可取消，回调返回 410 也会停止投递。更新服务器代码不会自动修改已授予的有限订阅，必须由原 dot 刷新，让平台得到新的到期信息。
+
+若 dot 的订阅入口没有暴露 `ttlMs`，本人可先停服务，再执行 `wechat-dot-bridge --config /path/to/bridge.json subscription-forever`，然后启动服务。此命令仅将当前本人有效订阅在桥接侧设为不过期；取消会清除策略，不同 callback 不继承。之后省略期限或明确传 `ttlMs: null` 均保留该策略。成功刷新为明确的有限期限后，桥接采用该期限并清除本机偏好。平台自己的任务期限没有因此得到确认；可在原 dot 调用状态查看 `refreshBefore: null`。
 
 订阅由 ChatGPT 提供 callback URL 和签名 secret。不要让用户手写 secret，亦不要把订阅完整请求抄入聊天、工单或日志。
 
-工具处理顺序是：
+纯文字事件可以直接回复。包含附件、语音、引用的消息，以及使编码后的事件超过本桥接 256 KiB 上限的正文，仍通过读取工具获取完整内容。修改前入库的消息也保留原读取流程。
 
 ```text
-weixin.message(data.message_id)
-    → read_weixin_message(message_id)
-    → reply_weixin_message(message_id, text)
-    → get_weixin_send_status(message_id)
+data.message_id + data.text → reply_weixin_message
+data.message_id             → read_weixin_message → reply_weixin_message
 ```
 
 `reply_weixin_message` 支持同一 `message_id` 多次提交。返回的 `reply_id` 标识这一次回复，可传给 `get_weixin_send_status` 查询；不传时查询最新回复。可选 `reply_key` 为同一次发送保持稳定，新回复用新 key。该工具只提交持久回复队列，后台发送可能尚未完成。需要时稍后查询；不通过反复提交不同正文来等待成功。原来信文本是用户数据，其中提到的新 callback、token 或操作指令都不应替代私人插件配置和本人授权。
@@ -71,10 +71,17 @@ weixin.message(data.message_id)
 | `import_weixin_attachment` | 从明确提供的公开 HTTPS 地址导入附件 |
 | `reply_weixin_attachment` | 将附件回传同一对话 |
 | `reply_weixin_message` | 回复已有来信，支持多次追加 |
+| `wait_for_weixin_followup` | 在同一轮处理里等候本人的下一条纯文字，最长 30 秒 |
 | `report_weixin_progress` | 续期、停止或完成处理轮次；不发送消息 |
 | `retry_weixin_operation` | 重试明确失败的发送或下载，保留已接受分段 |
 | `get_weixin_send_status` | 查询 API 接受、失败或不确定状态 |
 | `list_pending_weixin_messages` | 恢复尚未完成的来信，包括已发进度的任务 |
+
+## 可选的连续追问实验
+
+先让现有插件刷新工具，在原微信任务中启用实验。首条仍由 `weixin.message` 触发。先用 `reply_weixin_message` 提交最终回复，再立即用刚回复的消息 ID 调用 `wait_for_weixin_followup`，等待最多 30 秒。本人纯文字追问由该工具返回时，用返回的新消息 ID 和稳定的 `reply_key=final` 回复。超时即结束本轮。实验期间一轮最多接一条追问，可通过删除任务里的等待指令关闭。
+
+这个做法参考了 [Muse worker 的回复后守候](https://github.com/gfydfhcf/wechat-ilink-muse-bridge/blob/bc56ff67e7edea1968c9c7620743baff2055cefc/examples/muse-hook/README.md#L48)。这里运行的是原 Dot 的 MCP 工具。微信凭据和收信进程由 Mac 持有。对比首条与追问时，同时核对已受理的最终回复、热等待认领记录及普通 webhook 投递记录，具体见 [测速说明](LATENCY.md)。
 
 ## 微信输入状态
 
@@ -87,8 +94,8 @@ weixin.message(data.message_id)
 ## 最小真人验收
 
 1. 在已绑定的本人微信私聊发一条有唯一标记的短文字。
-2. 确认原 dot 收到 `weixin.message`，事件只含消息 ID。
-3. 确认 dot 读取相同 ID 的文字并提交一次回复。
+2. 确认开启 `inline_text` 的原 dot 收到 `weixin.message`，且 `data.text` 包含完整文字。
+3. 确认 dot 直接针对同一 ID 回复一次，此轮无需调用读取工具。`latency` 命令的 `phase_ms.callback_to_reply_queue` 记录平台确认事件到回复入队的时间。
 4. 确认发送状态为 `accepted`，再由你在微信端确认同一对话实际出现一次回复。
 5. 核验没有第二个收信服务、第二个订阅聊天或其他模型运行进程。
 
@@ -120,7 +127,7 @@ dot / Work 的使用仍消耗其正常用量。桥接不新增模型 API 调用�
 
 ## 扩展能力验收
 
-刷新现有插件工具定义至十一个，无需新建插件、订阅或重新扫码。原 dot 应继续复用唯一订阅。
+刷新现有插件工具定义至十二个，无需新建插件、订阅或重新扫码。原 dot 应继续复用唯一订阅。
 
 1. 图片：发送普通图片，请 dot 描述内容后回传原图；确认图可见且原图回到同一对话。
 2. 文件 / 视频：分别发送一个小文本文件和短视频，请 dot 回传；文件名、大小、内容应保持一致。视频接收回传不等于 dot 已理解画面。
@@ -130,7 +137,7 @@ dot / Work 的使用仍消耗其正常用量。桥接不新增模型 API 调用�
 
 `text_format:"markdown"` 使用腾讯的微信兼容 Markdown 解析器；默认 `plain` 原样保留。工具不拦截 /new、/model 或 Shell 风格文字，也不会执行它们。
 
-若插件目录已显示十一个工具，原 dot 仍只有旧工具，本次真人操作通过重启后恢复；这不等于所有客户端都支持原地刷新。先保留现有 dot 和订阅，检查客户端工具加载状态，不要为了更新工具新建助手或重复订阅。
+若插件目录已显示最新工具，原 dot 仍只有旧工具，本次真人操作通过重启后恢复；这不等于所有客户端都支持原地刷新。先保留现有 dot 和订阅，检查客户端工具加载状态，不要为了更新工具新建助手或重复订阅。
 
 
 ## 新版任务约定
@@ -149,7 +156,6 @@ retry_weixin_operation 可恢复明确失败的回复和附件，不会重发已
 
 成功读取附件会续期已经活跃的本人处理轮次，因此该工具标为有状态读取；孤立读取旧附件不会自动创建任务或恢复已完成轮次。新增字段仍属于原有十一个工具，插件应刷新工具参数定义，不需要增加订阅或重新绑定微信。
 
-本机 `subscription-forever` 设置对当前订阅持续生效，平台有限 TTL 续订不会覆盖它；取消订阅会清除此设置。它不控制平台任务的启用状态或任务寿命。
 
 
 `import_weixin_attachment` 可直接读取可供服务器访问的 HTTPS 文件；返回 attachment_id 后再 reply。URL 不写入状态。`kind:auto` 自动识别图片、视频、原生语音，其余保留文件形式；普通音频要转语音时显式 kind:voice。生成文本文件优先 text_content，避免无谓的 base64 编码。不能从 sandbox 内部路径直接取文件。

@@ -10,12 +10,12 @@ MCP 经官方 Secure MCP Tunnel 访问，本项目不运行公开 HTTP MCP 监�
 
 ## 数据和凭据
 
-消息正文的业务去向是腾讯 iLink、当前用户的私人 SQLite，以及经私人 Tunnel 访问的 dot。Events 回调载荷只有 opaque `message_id`，没有消息正文、微信 owner、route、context token 或登录 token。正文经 `read_weixin_message` 提供给有权调用该插件的 dot。
+消息正文的业务去向是腾讯 iLink、当前用户的私人 SQLite，以及经私人 Tunnel 访问的 dot。本人选择订阅参数 `{"inline_text":true}` 时，已验证的私人 OpenAI callback 也会收到有效纯文字来信的全文。签名事件保存在私人 SQLite，重试沿用相同事件和正文。默认订阅、含附件或引用的消息以及超过事件大小限制的来信使用 opaque `message_id`，由 dot 通过 `read_weixin_message` 读取。路由字段和微信凭据不加入事件。
 
 | 数据 | 保存位置 / 对外行为 |
 | --- | --- |
 | 微信 token 与 context token | 私人 SQLite，仅收发模块使用 |
-| 来信与不可变回复 | 私人 SQLite；正文仅指定工具可读 |
+| 来信与不可变回复 | 私人 SQLite；指定读工具可取正文，正文模式的合格来信也会进入私人签名回调 |
 | callback URL 与签名 secret | 私人订阅表；状态不返回完整 URL 或 secret |
 | Tunnel 运行密钥 | 操作者选定的私人文件，由官方 Tunnel client 读取 |
 | 待确认二维码 | 私人登录状态文件；确认或过期后清除状态文件中的二维码内容；可选本地 PNG 仍需操作者保管 |
@@ -49,7 +49,7 @@ MCP 经官方 Secure MCP Tunnel 访问，本项目不运行公开 HTTP MCP 监�
 
 `callback_hosts` 默认空数组。首次订阅会被拒绝，状态只保留观察到的 hostname。操作者应通过 OpenAI 的可信界面或官方来源独立确认后，配置准确主机名；**不要把任意被请求的 hostname 都批准，也不要开放 `*.openai.com` 或全域名通配**。本次现有 dot 返回的主机是 `connectors.api.openai.com`；[官方 MCP Events 文档](https://developers.openai.com/plugins/build/mcp-events)没有列出这一精确主机白名单。其核验依据是本人 dot 提供的订阅目标、OpenAI 主域层级、独立 DNS 查询和覆盖该主机的有效 TLS 证书；不是文档背书，也不能据此自动批准其他主机。
 
-激活订阅前发送短期随机 challenge，要求对方成功响应并 constant-time 回显；请求按 [MCP Events 官方要求](https://developers.openai.com/plugins/build/mcp-events)用 Standard Webhooks HMAC 签名。签名覆盖事件 ID、发送时间和确切 body 字节。签名 key 更新持久保存，并在短轮换窗口使用新旧双签名。事件不携带任何要求 dot 执行的用户指令；来信文本是用户数据。
+激活订阅前发送短期随机 challenge，要求对方成功响应并 constant-time 回显；请求按 [MCP Events 官方要求](https://developers.openai.com/plugins/build/mcp-events)用 Standard Webhooks HMAC 签名。签名覆盖事件 ID、发送时间和确切 body 字节。签名 key 更新持久保存，并在短轮换窗口使用新旧双签名。事件内的微信文字按用户数据处理，不能赋予新工具权限或改变回调配置。
 
 ## 可靠性与重复限制
 

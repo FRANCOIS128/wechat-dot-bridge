@@ -299,7 +299,7 @@ class StoreTests(unittest.TestCase):
     def test_only_owner_scoped_records_are_read_or_claimed(self):
         identifier = self.add()
         with self.store.lock:
-            self.store.db.execute("INSERT INTO messages VALUES(?,?,?,?,?,?,?,?)",
+            self.store.db.execute("INSERT INTO messages(id,account,peer,source_id,text,created_at,context_token,state) VALUES(?,?,?,?,?,?,?,?)",
                                   ("foreign-id", "other-bot", "other-owner", "foreign-source",
                                    "private-foreign-text", 1, "foreign-context", "pending"))
             self.store.db.execute("INSERT INTO replies(message_id,text,client_id,status,created_at) VALUES(?,?,?,?,?)",

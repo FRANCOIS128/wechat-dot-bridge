@@ -11,6 +11,7 @@ requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE", "NOTICE.txt", "licenses/*.txt"]
 dependencies = [
+    "certifi; sys_platform == 'darwin'",
     "cryptography>=46.0.5,<47",
     "Pillow>=12.1.1,<13",
     "mcp>=2.3.0,<2.4",
@@ -25,6 +26,7 @@ dependencies = [
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS :: MacOS X",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
 ]

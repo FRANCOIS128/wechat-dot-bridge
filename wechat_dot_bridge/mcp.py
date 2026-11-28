@@ -3,6 +3,9 @@
 import base64
 import json
 import re
+import time
+
+import anyio
 
 from .errors import BridgeError
 
@@ -59,6 +62,48 @@ class MCPServer:
             if not valid:
                 raise BridgeError("invalid_params")
 
+    async def wait_for_followup(self, arguments):
+        """Hold only the protocol task; the event and send workers keep serving."""
+        after = arguments["after_message_id"]
+        seconds = arguments.get("wait_seconds", 30)
+        token = None
+        started = self.store.clock()
+        timer = time.monotonic()
+        deadline = anyio.current_time() + seconds
+        outcome = "cancelled"
+        failed = False
+        try:
+            token = await anyio.to_thread.run_sync(self.events.begin_warm_wait, after, seconds)
+            while True:
+                value = await anyio.to_thread.run_sync(self.events.poll_warm_wait, token)
+                if value is not None:
+                    break
+                remaining = deadline - anyio.current_time()
+                if remaining <= 0:
+                    value = {"status": "timeout"}
+                    break
+                await anyio.sleep(min(0.1, remaining))
+            outcome = value["status"]
+        except BridgeError as error:
+            outcome = safe_reason(error.code)
+            value = {"error": outcome}
+            failed = True
+        finally:
+            # Release this waiter even on request cancellation or stdio EOF.
+            # A delivered claim has its own bounded webhook recovery lease.
+            with anyio.CancelScope(shield=True):
+                if token is not None:
+                    await anyio.to_thread.run_sync(self.events.end_warm_wait, token)
+                try:
+                    await anyio.to_thread.run_sync(
+                        self.store.record_tool_call, "wait_for_weixin_followup", after,
+                        outcome, started, round((time.monotonic() - timer) * 1000, 3),
+                    )
+                except Exception:
+                    pass
+        return {"content": [{"type": "text", "text": json.dumps(value, ensure_ascii=False)}],
+                "structuredContent": value, "isError": failed}
+
     def _call(self, params):
         name = params.get("name")
         if name not in {t["name"] for t in tool_definitions()}:
@@ -67,7 +112,6 @@ class MCPServer:
         mid = args.get("message_id") if isinstance(args,dict) else None
         if not isinstance(mid,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}",mid):
             mid = None
-        import time
         started_at=self.store.clock()
         start=time.perf_counter()
         outcome = "internal_error"
@@ -161,8 +205,10 @@ class MCPServer:
                     self._wake("send", "typing")
                 elif name == "get_weixin_send_status":
                     value = self.store.send_status(arguments["message_id"], arguments.get("reply_id"))
-                else:
+                elif name == "list_pending_weixin_messages":
                     value = {"messages": self.store.list_pending(arguments.get("limit", 20))}
+                else:
+                    raise BridgeError("unknown_tool")
         except BridgeError as error:
             value = {"error": self._safe_reason(error.code)}
             return {"content": [{"type": "text", "text": json.dumps(value)}], "structuredContent": value, "isError": True}

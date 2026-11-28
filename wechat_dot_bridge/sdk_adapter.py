@@ -280,7 +280,9 @@ class SDKAdapter:
             raise BridgeError("invalid_params")
         # These calls persist atomically under Store's lock. Running in a worker
         # thread lets protocol cancellation/stdio stay responsive to media work.
-        if params.name == "read_weixin_message":
+        if params.name == "wait_for_weixin_followup":
+            result = await self.bridge.wait_for_followup(arguments)
+        elif params.name == "read_weixin_message":
             dispatched_at, queued_at = self.bridge.store.clock(), time.perf_counter()
             result = await anyio.to_thread.run_sync(self._read_tool, raw, dispatched_at, queued_at)
         else:

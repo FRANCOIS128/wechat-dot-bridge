@@ -1,7 +1,7 @@
 """Correlation timestamps only: no message bodies, credentials or callback URLs."""
 from .errors import BridgeError
 
-STAGES={'received','event_enqueued','event_start','event_result','reply_queued','send_start','send_result','weixin_accepted','read_dispatch','read_thread_start','read_start','read_result','reply_tool_result'}
+STAGES={'warm_open','warm_claim','warm_fallback','received','event_enqueued','event_start','event_result','reply_queued','send_start','send_result','weixin_accepted','read_dispatch','read_thread_start','read_start','read_result','reply_tool_result'}
 
 
 def record(store,mid,stage,*,at=None,outcome=None,elapsed_ms=None,reply_id=None):
@@ -40,6 +40,7 @@ def report(store,limit=10,message_id=None):
             output.append({'message_id':mid,'timestamps_unix':times,'phase_ms':{
                 'receive_to_event':delta('bridge_received','event_started'),
                 'event_to_ack_including_retries':delta('event_started','callback_acknowledged'),
+                'callback_to_reply_queue':delta('callback_acknowledged','reply_queued'),
                 'callback_to_read':delta('callback_acknowledged','read_started'),
                 'callback_to_dispatch':delta('callback_acknowledged','read_dispatched'),
                 'dispatch_to_read_thread':read_thread.get('elapsed_ms'),

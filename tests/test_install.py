@@ -1,6 +1,7 @@
 import importlib.util
 import os
 from pathlib import Path
+import plistlib
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -35,6 +36,28 @@ class InstallTests(unittest.TestCase):
     def shared_directory(self, path, mode=0o755):
         path.mkdir(parents=True)
         path.chmod(mode)
+
+    def test_launchd_uses_private_staged_plist_and_literal_paths(self):
+        source = self.base / "App Source & Tools"
+        (source / "wechat_dot_bridge").mkdir(parents=True)
+        (source / "wechat_dot_bridge/__main__.py").touch()
+        (source / "uv.lock").touch()
+        (source / ".venv/bin").mkdir(parents=True)
+        (source / ".venv/bin/python").touch()
+        self.binary = self.base / "Tunnel & Runtime"
+        self.binary.touch()
+        config = self.base / "Private Config"
+        result = self.prepare(config_dir=config, unit_dir=config, source_dir=source, service_manager="launchd")
+        plist_path = config / "org.wechat-dot-bridge.tunnel.plist"
+        self.assertEqual(Path(result["unit"]), plist_path)
+        agent = plistlib.loads(plist_path.read_bytes())
+        self.assertEqual(agent["Label"], "org.wechat-dot-bridge.tunnel")
+        self.assertEqual(agent["ProgramArguments"], [str(self.binary), "run", "--profile-file", str(config / "tunnel.yaml")])
+        self.assertEqual(agent["WorkingDirectory"], str(source))
+        self.assertEqual(agent["Umask"], 0o077)
+        self.assertEqual(plist_path.stat().st_mode & 0o777, 0o600)
+        self.assertFalse(result["started"])
+        self.assertNotIn(str(self.key), plist_path.read_text())
 
     def test_existing_shared_directories_keep_permissions_and_other_units(self):
         self.shared_directory(self.units)

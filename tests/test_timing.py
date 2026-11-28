@@ -58,6 +58,14 @@ class TimingTests(unittest.TestCase):
         self.assertEqual(result['phase_ms']['read_server'],2)
         self.assertEqual(result['timestamps_unix']['read_thread_started'],1000380)
 
+    def test_callback_to_reply_queue_also_covers_the_inline_path(self):
+        record(self.store, self.mid, 'event_result', at=self.now, outcome='acknowledged')
+        self.now += 3.5
+        self.store.queue_reply(self.mid, 'received')
+        phases = report(self.store)['messages'][0]['phase_ms']
+        self.assertEqual(phases['callback_to_reply_queue'], 3500)
+        self.assertIsNone(phases['read_server'])
+
     def test_old_rows_are_not_fabricated_and_notices_do_not_count(self):
         self.store.db.execute('DELETE FROM message_timeline')
         self.store.queue_reply(self.mid,'notice',notice=True)

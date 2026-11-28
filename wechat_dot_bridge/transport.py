@@ -456,6 +456,7 @@ def _normalize_message(message: dict, binding: dict, now: float) -> dict | None:
     from .message_format import reference_id
     aliases=list(dict.fromkeys(r for value in [message.get("message_id"), *(item.get("msg_id") for item in items)] if (r:=reference_id(value))))
     return {"aliases":aliases,"source_id": source_id, "peer": binding["owner"], "text": text,
+            "is_plain_text": all(item["type"] == 1 and not item.get("ref_msg") for item in items),
             "created_at": created_at, "context_token": context or None, "attachments": attachments, "quotes": quotes}
 
 

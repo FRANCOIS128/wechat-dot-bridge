@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import ssl
 import stat
 import sys
 import anyio
@@ -308,7 +309,18 @@ def parser():
     return result
 
 
+def configure_macos_ca():
+    """Supply public roots for macOS Python builds installed without an OpenSSL trust store."""
+    if sys.platform != "darwin" or "SSL_CERT_FILE" in os.environ or "SSL_CERT_DIR" in os.environ:
+        return
+    paths = ssl.get_default_verify_paths()
+    if paths.cafile is None and paths.capath is None:
+        import certifi
+        os.environ["SSL_CERT_FILE"] = certifi.where()
+
+
 def main(argv=None):
+    configure_macos_ca()
     os.umask(0o077)
     args = parser().parse_args(argv)
     store = None

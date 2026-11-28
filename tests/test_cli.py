@@ -9,8 +9,9 @@ import tempfile
 import time
 import unittest
 from argparse import Namespace
+from unittest.mock import patch
 
-from wechat_dot_bridge.cli import load_config
+from wechat_dot_bridge.cli import configure_macos_ca, load_config
 from wechat_dot_bridge.errors import BridgeError
 
 ROOT = Path(__file__).absolute().parent.parent
@@ -21,6 +22,31 @@ def script_module(filename):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+class MacOSTrustTests(unittest.TestCase):
+    def test_ca_fallback_respects_runtime_defaults_and_explicit_overrides(self):
+        scenarios = [
+            ("darwin", None, None, {}, True),
+            ("darwin", None, "/ca-dir", {}, False),
+            ("darwin", "/ca.pem", None, {}, False),
+            ("darwin", None, None, {"SSL_CERT_FILE": "/custom.pem"}, False),
+            ("darwin", None, None, {"SSL_CERT_DIR": ""}, False),
+            ("linux", None, None, {}, False),
+        ]
+        for platform, cafile, capath, env, use_fallback in scenarios:
+            with (
+                self.subTest(platform=platform, cafile=cafile, capath=capath, env=env),
+                patch("sys.platform", platform),
+                patch.dict(os.environ, env, clear=True),
+                patch("ssl.get_default_verify_paths", return_value=Namespace(cafile=cafile, capath=capath)),
+            ):
+                configure_macos_ca()
+                if use_fallback:
+                    import certifi
+                    self.assertEqual(os.environ["SSL_CERT_FILE"], certifi.where())
+                else:
+                    self.assertEqual(dict(os.environ), env)
 
 
 class StdioTests(unittest.TestCase):

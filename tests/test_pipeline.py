@@ -78,7 +78,7 @@ class VerifyingCallback:
             return 200, json.dumps({"challenge": payload["challenge"]}).encode("utf-8")
         if payload["eventId"] != headers["webhook-id"]:
             raise AssertionError("Event ID/header mismatch")
-        if set(payload["data"]) != {"message_id"}:
+        if set(payload["data"]) not in ({"message_id"}, {"message_id", "text"}):
             raise AssertionError("Unexpected private data in event")
         if any(secret in body.decode("utf-8") for secret in (BOT_TOKEN, CONTEXT, OWNER)):
             raise AssertionError("Routing credential or identity in webhook")
@@ -184,6 +184,34 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(len(self.client.posts), 1)
         self.assertEqual(self.call("get_weixin_status")["active_subscriptions"], 1)
         self.assertTrue(subscription["id"])
+
+    def test_inline_text_is_signed_and_can_be_answered_without_a_read(self):
+        self.params["arguments"] = {"inline_text": True}
+        subscription = self.subscribe()
+        self.assertTrue(self.call("get_weixin_status")["events"]["subscriptions"][0]["inline_text"])
+        self.receive()
+        self.assertTrue(self.events.deliver_once())
+        message_id = self.first_message_id()
+        self.assertEqual(self.callback.events[-1]["data"], {
+            "message_id": message_id, "text": "闭环验收原文\n第二行",
+        })
+        reply = {"message_id": message_id, "text": "收到", "reply_key": "result"}
+        result = self.call("reply_weixin_message", reply)
+        self.assertEqual(result["status"], "queued")
+        self.assertTrue(self.worker.send_once())
+        self.assertEqual(self.call("reply_weixin_message", reply)["status"], "accepted")
+        self.assertEqual(self.store.work_status(message_id)["state"], "completed")
+        self.assertFalse(self.worker.send_once())
+        self.assertEqual(self.events.cancel_by_id(subscription["id"])["status"], "cancelled")
+
+    def test_inline_subscription_reads_a_voice_transcript_through_the_tool(self):
+        self.params["arguments"] = {"inline_text": True}
+        self.subscribe()
+        self.receive([self.wire_message(item_list=[{"type": 3, "voice_item": {"text": "口述转写"}}])])
+        self.assertTrue(self.events.deliver_once())
+        mid = self.first_message_id()
+        self.assertEqual(self.callback.events[-1]["data"], {"message_id": mid})
+        self.assertEqual(self.call("read_weixin_message", {"message_id": mid})["text"], "口述转写")
 
     def test_only_original_owner_conversation_completed_text_is_admitted(self):
         self.subscribe()

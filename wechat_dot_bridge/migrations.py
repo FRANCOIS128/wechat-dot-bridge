@@ -220,8 +220,15 @@ def _notifications(db, clock):
         PRIMARY KEY(notification_id,part))""")
 
 
+def _plain_text_origin(db, clock):
+    # Historical rows may contain voice transcriptions or unsupported-media placeholders.
+    # Without the original wire item types, retain the ID-only path for those rows.
+    if "is_plain_text" not in _columns(db, "messages"):
+        db.execute("ALTER TABLE messages ADD COLUMN is_plain_text INTEGER NOT NULL DEFAULT 0")
+
+
 MIGRATIONS = (_core, _inbound_quotes, _media, _outbound, _timing, _retired_messages,
-              _processing_lifecycle, _events, _reserved_v9, _notifications)
+              _processing_lifecycle, _events, _reserved_v9, _notifications, _plain_text_origin)
 SCHEMA_VERSION = len(MIGRATIONS)
 
 
